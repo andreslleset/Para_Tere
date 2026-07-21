@@ -726,6 +726,7 @@
 </div>
 
   <script>
+
     const targetDate = new Date('2026-08-10T00:00:00');
     const startDate = new Date('2026-02-21T00:00:00');
 
@@ -797,34 +798,60 @@
     document.getElementById('distanceText').textContent =
       `${Math.round(distKm).toLocaleString('es-ES')} km`;
 
-    // --- Cartas ---
-    const STORAGE_KEY = 'teteYUnTacoCartas';
-
-    function loadLetters() {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        return raw ? JSON.parse(raw) : [];
-      } catch (e) {
-        return [];
-      }
+    // --- Carrusel de fotos infinito ---
+    const photoTrack = document.getElementById('photoTrack');
+    if (photoTrack) {
+      // duplicamos las fotos para que el loop sea continuo
+      const originalPhotos = Array.from(photoTrack.children);
+      originalPhotos.forEach((img) => {
+        photoTrack.appendChild(img.cloneNode(true));
+      });
     }
+  </script>
 
-    function saveLetters(letters) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(letters));
-    }
+  <script type="module">
+
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getFirestore,
+      collection,
+      addDoc,
+      deleteDoc,
+      doc,
+      onSnapshot,
+      query,
+      orderBy,
+      serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBZhihjqsTH06IupH2Bl-GK8ALPOVj3Fco",
+      authDomain: "pagina-de-tere.firebaseapp.com",
+      projectId: "pagina-de-tere",
+      storageBucket: "pagina-de-tere.firebasestorage.app",
+      messagingSenderId: "299407192921",
+      appId: "1:299407192921:web:75153b142408b321b8d248"
+    };
+
+    const firebaseApp = initializeApp(firebaseConfig);
+    const db = getFirestore(firebaseApp);
+    const lettersCollection = collection(db, 'cartas');
+    // --- Cartas (Firestore, compartidas con quien tenga el link) ---
 
     function formatDate(iso) {
       const d = new Date(iso);
       return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
     }
 
+    // guardamos las cartas actuales en memoria (id + datos) conforme llegan de Firestore
+    let currentLetters = [];
+
     function renderLetters() {
-      const letters = loadLetters();
       const grid = document.getElementById('lettersGrid');
       const emptyMsg = document.getElementById('emptyMsg');
       grid.innerHTML = '';
 
-      if (letters.length === 0) {
+      if (currentLetters.length === 0) {
         emptyMsg.style.display = 'block';
         return;
       }
@@ -832,9 +859,8 @@
 
       const envelopeIcons = ['🧉', '🌮', '💗'];
 
-      letters.slice().reverse().forEach((letter, idxReversed) => {
-        const realIndex = letters.length - 1 - idxReversed;
-        const icon = envelopeIcons[realIndex % envelopeIcons.length];
+      currentLetters.forEach((letter, i) => {
+        const icon = envelopeIcons[i % envelopeIcons.length];
         const envelope = document.createElement('div');
         envelope.className = 'envelope';
         envelope.innerHTML = `
@@ -847,7 +873,7 @@
             </div>
           </div>
         `;
-        envelope.addEventListener('click', () => openModal(realIndex));
+        envelope.addEventListener('click', () => openModal(letter.id));
         grid.appendChild(envelope);
       });
     }
@@ -858,13 +884,25 @@
       return div.innerHTML;
     }
 
-    let currentLetterIndex = null;
+    // escuchamos Firestore en tiempo real: cualquier carta nueva o borrada
+    // se refleja al instante en todas las pantallas abiertas
+    const lettersQuery = query(lettersCollection, orderBy('date', 'desc'));
+    onSnapshot(lettersQuery, (snapshot) => {
+      currentLetters = snapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        ...docSnap.data()
+      }));
+      renderLetters();
+    }, (error) => {
+      console.error('Error leyendo cartas de Firestore:', error);
+    });
 
-    function openModal(index) {
-      const letters = loadLetters();
-      const letter = letters[index];
+    let currentLetterId = null;
+
+    function openModal(id) {
+      const letter = currentLetters.find((l) => l.id === id);
       if (!letter) return;
-      currentLetterIndex = index;
+      currentLetterId = id;
       document.getElementById('modalTitle').textContent = letter.title;
       document.getElementById('modalDate').textContent = formatDate(letter.date);
       document.getElementById('modalContent').textContent = letter.content;
@@ -880,25 +918,26 @@
       }
     });
 
-    document.getElementById('modalDelete').addEventListener('click', () => {
-      if (currentLetterIndex === null) return;
+    document.getElementById('modalDelete').addEventListener('click', async () => {
+      if (currentLetterId === null) return;
       const confirmDelete = confirm('¿Seguro que quieres eliminar esta carta? No se puede deshacer.');
       if (!confirmDelete) return;
 
-      const letters = loadLetters();
-      letters.splice(currentLetterIndex, 1);
-      saveLetters(letters);
-
-      document.getElementById('modalOverlay').classList.remove('open');
-      currentLetterIndex = null;
-      renderLetters();
+      try {
+        await deleteDoc(doc(db, 'cartas', currentLetterId));
+        document.getElementById('modalOverlay').classList.remove('open');
+        currentLetterId = null;
+      } catch (err) {
+        console.error('Error borrando la carta:', err);
+        alert('No se pudo eliminar la carta. Intenta de nuevo.');
+      }
     });
 
     // por defecto, la fecha del selector es hoy
     const letterDateInput = document.getElementById('letterDate');
     letterDateInput.value = new Date().toISOString().slice(0, 10);
 
-    document.getElementById('saveLetterBtn').addEventListener('click', () => {
+    document.getElementById('saveLetterBtn').addEventListener('click', async () => {
       const titleInput = document.getElementById('letterTitle');
       const contentInput = document.getElementById('letterContent');
       const title = titleInput.value.trim();
@@ -919,29 +958,31 @@
       const chosenDate = new Date(dateValue + 'T00:00:00');
       chosenDate.setHours(now.getHours(), now.getMinutes(), now.getSeconds());
 
-      const letters = loadLetters();
-      letters.push({ title, content, date: chosenDate.toISOString() });
-      saveLetters(letters);
+      const saveBtn = document.getElementById('saveLetterBtn');
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Guardando...';
 
-      titleInput.value = '';
-      contentInput.value = '';
-      letterDateInput.value = new Date().toISOString().slice(0, 10);
-      document.querySelector('details.write-menu').removeAttribute('open');
+      try {
+        await addDoc(lettersCollection, {
+          title,
+          content,
+          date: chosenDate.toISOString(),
+          createdAt: serverTimestamp()
+        });
 
-      renderLetters();
+        titleInput.value = '';
+        contentInput.value = '';
+        letterDateInput.value = new Date().toISOString().slice(0, 10);
+        document.querySelector('details.write-menu').removeAttribute('open');
+      } catch (err) {
+        console.error('Error guardando la carta:', err);
+        alert('No se pudo guardar la carta. Revisa tu conexión e intenta de nuevo.');
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Guardar carta';
+      }
     });
 
-    renderLetters();
-
-    // --- Carrusel de fotos infinito ---
-    const photoTrack = document.getElementById('photoTrack');
-    if (photoTrack) {
-      // duplicamos las fotos para que el loop sea continuo
-      const originalPhotos = Array.from(photoTrack.children);
-      originalPhotos.forEach((img) => {
-        photoTrack.appendChild(img.cloneNode(true));
-      });
-    }
   </script>
 
 </body>
