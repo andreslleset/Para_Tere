@@ -353,6 +353,7 @@
 
   .write-panel input[type="text"],
   .write-panel input[type="date"],
+  .write-panel select,
   .write-panel textarea {
     width: 100%;
     border: 2px solid #ffc2dd;
@@ -363,6 +364,10 @@
     color: #8a3b57;
     background: #fff8fb;
     resize: vertical;
+  }
+
+  .write-panel select {
+    cursor: pointer;
   }
 
   .write-panel textarea {
@@ -555,6 +560,30 @@
   .modal-delete:hover {
     opacity: 1;
   }
+
+  .modal-edit {
+    position: absolute;
+    top: 14px;
+    right: 80px;
+    background: none;
+    border: none;
+    font-size: 1.05rem;
+    color: #c2185b;
+    cursor: pointer;
+    opacity: 0.75;
+    transition: opacity 0.2s;
+  }
+
+  .modal-edit:hover {
+    opacity: 1;
+  }
+
+  .modal-author {
+    font-size: 0.85rem;
+    font-weight: bold;
+    color: #e75480;
+    margin-bottom: 10px;
+  }
 </style>
 </head>
 <body>
@@ -565,8 +594,14 @@
   <p class="subtitle" id="monthsSubtitle">-- meses con el amor de mi vida</p>
 
   <details class="write-menu">
-    <summary>💌 Escribir una carta</summary>
+    <summary id="writeMenuSummary">💌 Escribir una carta</summary>
     <div class="write-panel">
+      <label for="letterAuthor">De</label>
+      <select id="letterAuthor">
+        <option value="Andrés">Andrés</option>
+        <option value="Tere">Tere</option>
+      </select>
+
       <label for="letterTitle">Título</label>
       <input type="text" id="letterTitle" placeholder="Ej: Un día cualquiera pensando en ti">
 
@@ -588,10 +623,12 @@
 
   <div class="modal-overlay" id="modalOverlay">
     <div class="modal-box">
+      <button class="modal-edit" id="modalEdit" title="Editar carta">✏️</button>
       <button class="modal-delete" id="modalDelete" title="Eliminar carta">🗑️</button>
       <button class="modal-close" id="modalClose">✕</button>
       <h3 id="modalTitle"></h3>
       <div class="modal-date" id="modalDate"></div>
+      <div class="modal-author" id="modalAuthor"></div>
       <div class="modal-content" id="modalContent"></div>
     </div>
   </div>
@@ -816,6 +853,7 @@
       getFirestore,
       collection,
       addDoc,
+      updateDoc,
       deleteDoc,
       doc,
       onSnapshot,
@@ -869,7 +907,7 @@
             <div class="envelope-heart">${icon}</div>
             <div class="envelope-hover-info">
               <div class="letter-title">${escapeHtml(letter.title)}</div>
-              <div class="letter-date">${formatDate(letter.date)}</div>
+              <div class="letter-date">${formatDate(letter.date)}${letter.author ? ' · ' + escapeHtml(letter.author) : ''}</div>
             </div>
           </div>
         `;
@@ -905,6 +943,7 @@
       currentLetterId = id;
       document.getElementById('modalTitle').textContent = letter.title;
       document.getElementById('modalDate').textContent = formatDate(letter.date);
+      document.getElementById('modalAuthor').textContent = letter.author ? `De: ${letter.author}` : '';
       document.getElementById('modalContent').textContent = letter.content;
       document.getElementById('modalOverlay').classList.add('open');
     }
@@ -933,15 +972,58 @@
       }
     });
 
-    // por defecto, la fecha del selector es hoy
+    // --- Formulario: sirve tanto para crear como para editar cartas ---
+    const writeMenu = document.querySelector('details.write-menu');
+    const writeMenuSummary = document.getElementById('writeMenuSummary');
+    const letterAuthorInput = document.getElementById('letterAuthor');
+    const letterTitleInput = document.getElementById('letterTitle');
     const letterDateInput = document.getElementById('letterDate');
+    const letterContentInput = document.getElementById('letterContent');
+    const saveLetterBtn = document.getElementById('saveLetterBtn');
+
+    let editingLetterId = null;
+
+    // por defecto, la fecha del selector es hoy
     letterDateInput.value = new Date().toISOString().slice(0, 10);
 
-    document.getElementById('saveLetterBtn').addEventListener('click', async () => {
-      const titleInput = document.getElementById('letterTitle');
-      const contentInput = document.getElementById('letterContent');
-      const title = titleInput.value.trim();
-      const content = contentInput.value.trim();
+    function resetWriteForm() {
+      editingLetterId = null;
+      letterAuthorInput.value = 'Andrés';
+      letterTitleInput.value = '';
+      letterContentInput.value = '';
+      letterDateInput.value = new Date().toISOString().slice(0, 10);
+      saveLetterBtn.textContent = 'Guardar carta';
+      writeMenuSummary.textContent = '💌 Escribir una carta';
+    }
+
+    // si cierran el panel sin guardar, se limpia el modo edición
+    writeMenu.addEventListener('toggle', () => {
+      if (!writeMenu.open) {
+        resetWriteForm();
+      }
+    });
+
+    document.getElementById('modalEdit').addEventListener('click', () => {
+      const letter = currentLetters.find((l) => l.id === currentLetterId);
+      if (!letter) return;
+
+      editingLetterId = letter.id;
+      letterAuthorInput.value = letter.author || 'Andrés';
+      letterTitleInput.value = letter.title;
+      letterContentInput.value = letter.content;
+      letterDateInput.value = (letter.date || '').slice(0, 10);
+      saveLetterBtn.textContent = 'Guardar cambios';
+      writeMenuSummary.textContent = '✏️ Editando carta';
+
+      document.getElementById('modalOverlay').classList.remove('open');
+      writeMenu.setAttribute('open', '');
+      writeMenu.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    saveLetterBtn.addEventListener('click', async () => {
+      const author = letterAuthorInput.value;
+      const title = letterTitleInput.value.trim();
+      const content = letterContentInput.value.trim();
       const dateValue = letterDateInput.value;
 
       if (!title || !content) {
@@ -958,28 +1040,35 @@
       const chosenDate = new Date(dateValue + 'T00:00:00');
       chosenDate.setHours(now.getHours(), now.getMinutes(), now.getSeconds());
 
-      const saveBtn = document.getElementById('saveLetterBtn');
-      saveBtn.disabled = true;
-      saveBtn.textContent = 'Guardando...';
+      saveLetterBtn.disabled = true;
+      saveLetterBtn.textContent = editingLetterId ? 'Guardando...' : 'Guardando...';
 
       try {
-        await addDoc(lettersCollection, {
-          title,
-          content,
-          date: chosenDate.toISOString(),
-          createdAt: serverTimestamp()
-        });
+        if (editingLetterId) {
+          await updateDoc(doc(db, 'cartas', editingLetterId), {
+            author,
+            title,
+            content,
+            date: chosenDate.toISOString()
+          });
+        } else {
+          await addDoc(lettersCollection, {
+            author,
+            title,
+            content,
+            date: chosenDate.toISOString(),
+            createdAt: serverTimestamp()
+          });
+        }
 
-        titleInput.value = '';
-        contentInput.value = '';
-        letterDateInput.value = new Date().toISOString().slice(0, 10);
-        document.querySelector('details.write-menu').removeAttribute('open');
+        writeMenu.removeAttribute('open');
+        resetWriteForm();
       } catch (err) {
         console.error('Error guardando la carta:', err);
         alert('No se pudo guardar la carta. Revisa tu conexión e intenta de nuevo.');
       } finally {
-        saveBtn.disabled = false;
-        saveBtn.textContent = 'Guardar carta';
+        saveLetterBtn.disabled = false;
+        saveLetterBtn.textContent = editingLetterId ? 'Guardar cambios' : 'Guardar carta';
       }
     });
 
